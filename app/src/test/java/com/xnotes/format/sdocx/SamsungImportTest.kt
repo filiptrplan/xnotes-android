@@ -97,10 +97,13 @@ class SamsungImportTest {
             stroke("MontblancCalligraphyPen"),
             stroke("Pencil2"),
             stroke("SomethingNew"),
+            stroke("BrushPen"),
         )))
         val r = SamsungImport.buildDocument(n, null, emptyList())
         val tools = r.document.pages.single().items.map { (it as Stroke).tool }
-        assertEquals(listOf(Tool.PEN, Tool.HIGHLIGHTER, Tool.CALLIGRAPHY, Tool.PEN, Tool.PEN), tools)
+        assertEquals(listOf(Tool.PEN, Tool.HIGHLIGHTER, Tool.CALLIGRAPHY, Tool.PEN, Tool.PEN, Tool.PEN), tools)
+        val brush = r.document.pages.single().items[5] as Stroke
+        assertEquals(0.1, brush.config.pressureMinFactor, 1e-9)
         val marker = r.document.pages.single().items[1] as Stroke
         assertEquals(255, marker.config.rgba.a)
         assertEquals(0x47 / 255.0, marker.config.highlighterAlpha, 1e-9)

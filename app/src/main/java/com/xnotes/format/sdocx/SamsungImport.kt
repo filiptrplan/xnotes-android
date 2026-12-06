@@ -174,6 +174,7 @@ object SamsungImport {
                 opacityEnabled = alpha < 1.0,
                 opacity = alpha.coerceIn(ToolConfig.OPACITY_MIN, 1.0),
                 pressureEnabled = base.pressureEnabled && !s.fixedWidth,
+                pressureMinFactor = mapping.pressureMinFactor ?: base.pressureMinFactor,
             ).let { if (tool == Tool.DASHED) withSamsungDashes(it, s.lineType) else it }
         }
         val n = s.count

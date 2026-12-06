@@ -8,9 +8,10 @@ import com.xnotes.core.tools.Tool
  * name (`…preload.Marker4` is a marker), which also catches numbered versions not seen yet.
  *
  * [widthFactor] scales Samsung's pen size, after it is scaled to the page, into the xnotes base
- * width; [opacity] is multiplied into the colour's own alpha.
+ * width; [opacity] is multiplied into the colour's own alpha. [pressureMinFactor], when set, is the
+ * width at the lightest touch in place of the tool's own.
  */
-data class PenMapping(val tool: Tool, val widthFactor: Double = 1.0, val opacity: Double = 1.0)
+data class PenMapping(val tool: Tool, val widthFactor: Double = 1.0, val opacity: Double = 1.0, val pressureMinFactor: Double? = null)
 
 object SamsungPens {
 
@@ -23,7 +24,9 @@ object SamsungPens {
         "calligraphy" to PenMapping(Tool.CALLIGRAPHY),
         "oblique" to PenMapping(Tool.CALLIGRAPHY),
         "chinesebrush" to PenMapping(Tool.CALLIGRAPHY),
-        "brushpen" to PenMapping(Tool.CALLIGRAPHY),
+        // Samsung's brush is round and thins almost to nothing at a light touch; the calligraphy
+        // pen would widen it on every downstroke.
+        "brushpen" to PenMapping(Tool.PEN, pressureMinFactor = 0.1),
         "pencil" to PenMapping(Tool.PEN, opacity = 0.85),
         "crayon" to PenMapping(Tool.PEN, opacity = 0.85),
         "fountainpen" to PEN,
