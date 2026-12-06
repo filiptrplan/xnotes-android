@@ -38,7 +38,7 @@ class SdocxArchive private constructor(private val zip: ZipFile, val note: Sdocx
                 throw SdocxFormatException("not a ZIP archive", e)
             }
             try {
-                return SdocxArchive(zip, parse(zip))
+                return SdocxArchive(zip, parseNote(zip))
             } catch (e: Throwable) {
                 zip.close()
                 throw when (e) {
@@ -50,17 +50,18 @@ class SdocxArchive private constructor(private val zip: ZipFile, val note: Sdocx
             }
         }
 
-        private fun parse(zip: ZipFile): SdocxNote {
-            val noteBytes = read(zip, "note.note")
+        private fun parseNote(zip: ZipFile): SdocxNote {
+            val noteBytes = readEntry(zip, "note.note")
                 ?: throw SdocxFormatException("no note.note: not a Samsung Notes file, or a locked note")
-            val header = NoteHeader.decode(noteBytes)
-            val order = read(zip, "pageIdInfo.dat")?.let(::pageOrder)
+            val header = NoteHeader.decodeNoteFile(noteBytes)
+            val order = readEntry(zip, "pageIdInfo.dat")?.let(::parsePageOrder)
                 ?: throw SdocxFormatException("no pageIdInfo.dat")
-            val media = read(zip, "media/mediaInfo.dat")?.let(::mediaTable) ?: emptyMap()
+            val media = readEntry(zip, "media/mediaInfo.dat")?.let(::parseMediaInfo)?.takeIf { it.isNotEmpty() }
+                ?: mediaFromEntryNames(zip.entries().asSequence().map { it.name })
             val pages = order.map { uuid ->
-                val bytes = read(zip, "$uuid.page") ?: throw SdocxFormatException("missing page $uuid")
+                val bytes = readEntry(zip, "$uuid.page") ?: throw SdocxFormatException("missing page $uuid")
                 try {
-                    PageDecoder.decode(bytes, header.strings)
+                    PageDecoder.decodePage(bytes, header.strings)
                 } catch (e: SdocxFormatException) {
                     throw SdocxFormatException("page $uuid: ${e.message}", e)
                 }
@@ -68,30 +69,30 @@ class SdocxArchive private constructor(private val zip: ZipFile, val note: Sdocx
             return SdocxNote(pages, media, header.title, header.body)
         }
 
-        private fun read(zip: ZipFile, name: String): ByteArray? {
+        private fun readEntry(zip: ZipFile, name: String): ByteArray? {
             val entry = zip.getEntry(name) ?: return null
             if (entry.size > MAX_ENTRY) throw SdocxFormatException("$name is ${entry.size} bytes")
             return zip.getInputStream(entry).use { it.readBytes() }
         }
 
         /** `pageIdInfo.dat`: the note's hash, then the page UUIDs in order, each with a hash. */
-        internal fun pageOrder(buf: ByteArray): List<String> {
-            val r = LeBytes(buf)
+        internal fun parsePageOrder(buf: ByteArray): List<String> {
+            val r = LittleEndianReader(buf)
             r.skip(32)
             return List(r.u16()) { r.utf16().also { r.skip(32) } }
         }
 
         /**
-         * `media/mediaInfo.dat`, bind id → file name. The current form starts with a version and
-         * ends in `EOFX`, and sizes each record; for any other form, or a damaged one, the bind
-         * id is taken from the `<id>@` prefix the app gives every media file name.
+         * `media/mediaInfo.dat`, bind id → file name. Reads only the current form, which starts
+         * with a version, ends in `EOFX` and sizes each record; any other form, or a damaged one,
+         * gives an empty map, and [parseNote] falls back to [mediaFromEntryNames].
          */
-        internal fun mediaTable(buf: ByteArray): Map<Int, String> {
+        internal fun parseMediaInfo(buf: ByteArray): Map<Int, String> {
             val out = HashMap<Int, String>()
             val sized = buf.size >= 4 && String(buf, buf.size - 4, 4, Charsets.US_ASCII) == "EOFX"
             if (sized) {
                 runCatching {
-                    val r = LeBytes(buf, 0, buf.size - 4)
+                    val r = LittleEndianReader(buf, 0, buf.size - 4)
                     r.skip(4) // version
                     repeat(r.u16()) {
                         val size = r.size()
@@ -104,6 +105,13 @@ class SdocxArchive private constructor(private val zip: ZipFile, val note: Sdocx
             }
             return out
         }
+
+        /** Bind id → file name, from the `<id>@` prefix the app gives every file under `media/`. */
+        internal fun mediaFromEntryNames(entryNames: Sequence<String>): Map<Int, String> =
+            entryNames.filter { it.startsWith("media/") }
+                .map { it.removePrefix("media/") }
+                .mapNotNull { name -> name.substringBefore('@', "").toIntOrNull()?.let { it to name } }
+                .toMap()
     }
 }
 
@@ -112,8 +120,8 @@ internal class NoteHeader(val strings: Map<Int, String>, val title: String?, val
     companion object {
         private const val FIELD_STRINGS = 10
 
-        fun decode(buf: ByteArray): NoteHeader {
-            val r = LeBytes(buf)
+        fun decodeNoteFile(buf: ByteArray): NoteHeader {
+            val r = LittleEndianReader(buf)
             val flexOffset = r.size()
             r.mask() // properties
             val fields = r.mask()
@@ -126,27 +134,27 @@ internal class NoteHeader(val strings: Map<Int, String>, val title: String?, val
             val bodySize = r.size()
             val bodyStart = r.pos
             r.skip(bodySize)
-            val title = text(buf, titleStart, titleStart + titleSize)
-            val body = text(buf, bodyStart, bodyStart + bodySize)
+            val title = readTypedText(buf, titleStart, titleStart + titleSize)
+            val body = readTypedText(buf, bodyStart, bodyStart + bodySize)
             r.seek(flexOffset)
-            return NoteHeader(strings(r, fields), title, body)
+            return NoteHeader(readStringTable(r, fields), title, body)
         }
 
         /**
          * The string table (field 10). The fields before it are walked in bit order; when one
          * whose layout is not known is present, there is no table, and pen names are unknown.
          */
-        private fun strings(r: LeBytes, fields: Long): Map<Int, String> = runCatching {
-            if (!fields.bit(FIELD_STRINGS) || fields.bit(4) || fields.bit(5) || fields.bit(8)) return emptyMap()
-            if (fields.bit(0)) r.utf16() // app name
-            if (fields.bit(1)) { r.skip(8); r.utf16() } // app version
-            if (fields.bit(2)) { r.utf16(); r.utf16(); r.utf16(); r.skip(4) } // author
-            if (fields.bit(3)) r.skip(16) // location
-            if (fields.bit(6)) r.utf16() // template URI
-            if (fields.bit(7)) r.skip(4) // last edited page
-            if (fields.bit(9)) r.skip(4 + 8) // last edited page image and time
+        private fun readStringTable(r: LittleEndianReader, fields: Long): Map<Int, String> = runCatching {
+            if (!fields.hasBit(FIELD_STRINGS) || fields.hasBit(4) || fields.hasBit(5) || fields.hasBit(8)) return emptyMap()
+            if (fields.hasBit(0)) r.utf16() // app name
+            if (fields.hasBit(1)) { r.skip(8); r.utf16() } // app version
+            if (fields.hasBit(2)) { r.utf16(); r.utf16(); r.utf16(); r.skip(4) } // author
+            if (fields.hasBit(3)) r.skip(16) // location
+            if (fields.hasBit(6)) r.utf16() // template URI
+            if (fields.hasBit(7)) r.skip(4) // last edited page
+            if (fields.hasBit(9)) r.skip(4 + 8) // last edited page image and time
             val size = r.size()
-            val t = LeBytes(r.buf, r.pos, r.pos + size)
+            val t = LittleEndianReader(r.buf, r.pos, r.pos + size)
             if (size == 0) return emptyMap()
             val out = HashMap<Int, String>()
             repeat(t.u16()) { out[t.i32()] = t.utf16() }
@@ -154,10 +162,10 @@ internal class NoteHeader(val strings: Map<Int, String>, val title: String?, val
         }.getOrDefault(emptyMap())
 
         /** The text of a typed-text object (its type-7 frame's first field), or null if it has none. */
-        private fun text(buf: ByteArray, start: Int, end: Int): String? = runCatching {
-            val frame = Frame.chain(buf, start, end).firstOrNull { it.type == 7 } ?: return null
-            if (!frame.fields.bit(0)) return null
-            val r = LeBytes(buf, frame.flexStart, frame.end)
+        private fun readTypedText(buf: ByteArray, start: Int, end: Int): String? = runCatching {
+            val frame = Frame.readChain(buf, start, end).firstOrNull { it.type == 7 } ?: return null
+            if (!frame.fields.hasBit(0)) return null
+            val r = LittleEndianReader(buf, frame.flexStart, frame.end)
             r.skip(4) // size of the text payload
             r.utf16Long().trim().ifEmpty { null }
         }.getOrNull()

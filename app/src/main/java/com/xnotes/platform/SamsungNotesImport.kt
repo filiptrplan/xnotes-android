@@ -21,7 +21,7 @@ object SamsungNotesImport {
      * Throws [com.xnotes.format.sdocx.SdocxFormatException] for a file that is not a readable
      * Samsung Notes note, and [InterruptedIOException] when cancelled. IO.
      */
-    fun import(
+    fun importSdocx(
         context: Context,
         sdocx: File,
         workDir: File,
@@ -35,12 +35,12 @@ object SamsungNotesImport {
             SdocxArchive.open(sdocx).use { archive ->
                 var joinedSizes = FloatArray(0)
                 val joined = ArrayList<SamsungImport.JoinedPdf>()
-                for (id in SamsungImport.pdfsToJoin(archive.note)) {
+                for (id in SamsungImport.pdfMediaIdsToJoin(archive.note)) {
                     if (isCancelled()) throw InterruptedIOException()
                     val part = File.createTempFile("sdocx-pdf-$id-", ".pdf", workDir).also { temps += it }
                     val copied = archive.openMedia(id)?.use { input -> part.outputStream().use { input.copyTo(it) } }
                     // A PDF that is missing or will not open leaves its pages without a background.
-                    val sizes = copied?.let { pageSizes(part) } ?: continue
+                    val sizes = copied?.let { readPdfPageSizes(part) } ?: continue
                     val base = joinedFile
                     if (base == null) {
                         joinedFile = part
@@ -59,7 +59,7 @@ object SamsungNotesImport {
                     joinedSizes += sizes
                 }
                 if (isCancelled()) throw InterruptedIOException()
-                return SamsungImport.build(archive.note, joinedFile, joined, dpi)
+                return SamsungImport.buildDocument(archive.note, joinedFile, joined, dpi)
             }
         } catch (e: Throwable) {
             joinedFile?.delete()
@@ -70,7 +70,7 @@ object SamsungNotesImport {
     }
 
     /** The page sizes of [pdf] in points, or null when PDFium cannot open it or it has no pages. */
-    private fun pageSizes(pdf: File): FloatArray? {
+    private fun readPdfPageSizes(pdf: File): FloatArray? {
         val source = PdfSource.open(pdf)
         try {
             if (source.openError != null) return null

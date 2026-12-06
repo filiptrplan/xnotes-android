@@ -17,8 +17,8 @@ import kotlin.math.min
  * Turns a parsed Samsung Notes file into an xnotes [Document].
  *
  * An xnotes note has one background PDF, while a Samsung note can draw on pages of several. The
- * caller joins them first, in the order [pdfsToJoin] gives, and tells [build] where each landed
- * in the joined file and how big its pages are; [build] then points every page at its page of the
+ * caller joins them first, in the order [pdfMediaIdsToJoin] gives, and tells [buildDocument] where each landed
+ * in the joined file and how big its pages are; [buildDocument] then points every page at its page of the
  * joined PDF and sizes it the way a PDF import does, so the ink lands where it was drawn.
  */
 object SamsungImport {
@@ -50,14 +50,14 @@ object SamsungImport {
     private const val EDGE_SLACK = 2
 
     /** The media ids of the background PDFs, in order of first use: what to join, in this order. */
-    fun pdfsToJoin(note: SdocxNote): List<Int> =
-        shownPages(note).flatMap { p -> p.pdf.map { it.mediaId } }.distinct()
+    fun pdfMediaIdsToJoin(note: SdocxNote): List<Int> =
+        visiblePages(note).flatMap { p -> p.pdf.map { it.mediaId } }.distinct()
 
     /**
      * Builds the document. [joinedPdf] is the joined file, stored on the document as its PDF;
      * it is not opened here. [joined] says where each PDF's pages are in it.
      */
-    fun build(note: SdocxNote, joinedPdf: File?, joined: List<JoinedPdf>, dpi: Int = PageSize.DEFAULT_DPI): Result {
+    fun buildDocument(note: SdocxNote, joinedPdf: File?, joined: List<JoinedPdf>, dpi: Int = PageSize.DEFAULT_DPI): Result {
         val byMedia = joined.associateBy { it.mediaId }
         val doc = Document(dpi = dpi)
         doc.pdfFile = joinedPdf.takeIf { joined.isNotEmpty() }
@@ -70,16 +70,16 @@ object SamsungImport {
         val skipped = HashMap<String, Int>()
         val unknownPens = HashSet<String>()
 
-        for (sp in shownPages(note)) {
-            val paper = sp.pdf.firstOrNull()
-            val placed = paper?.let { place(it, byMedia[it.mediaId], dpi) }
-            if (sp.pdfUnreadable || paper != null && placed == null) missing++
-            if (placed != null && (sp.pdf.size > 1 || !fillsPage(paper, sp))) approximate++
+        for (sp in visiblePages(note)) {
+            val background = sp.pdf.firstOrNull()
+            val joinedPage = background?.let { pageInJoinedPdf(it, byMedia[it.mediaId], dpi) }
+            if (sp.pdfUnreadable || background != null && joinedPage == null) missing++
+            if (joinedPage != null && (sp.pdf.size > 1 || !coversWholePage(background, sp))) approximate++
 
-            val width = placed?.width ?: plainWidth
+            val width = joinedPage?.width ?: plainWidth
             val scale = width / sp.width
-            val height = placed?.height ?: (sp.height * scale)
-            val page = Page(width, height, pdfPage = placed?.index)
+            val height = joinedPage?.height ?: (sp.height * scale)
+            val page = Page(width, height, pdfPage = joinedPage?.index)
 
             for (layer in sp.layers) {
                 if (!layer.visible) {
@@ -87,13 +87,13 @@ object SamsungImport {
                     continue
                 }
                 for ((type, n) in layer.skipped) {
-                    val kind = SdocxObjectTypes.name(type)
+                    val kind = SdocxObjectTypes.displayName(type)
                     skipped[kind] = (skipped[kind] ?: 0) + n
                 }
                 for (s in layer.strokes) {
-                    val (mapping, known) = SamsungPens.map(s.penName)
+                    val (mapping, known) = SamsungPens.mapPenName(s.penName)
                     if (!known) unknownPens.add(s.penName?.substringAfterLast('.') ?: "(unnamed)")
-                    page.items.add(stroke(s, mapping, scale))
+                    page.items.add(toXnotesStroke(s, mapping, scale))
                     strokes++
                 }
             }
@@ -114,18 +114,23 @@ object SamsungImport {
         return Result(doc, report)
     }
 
-    private class Placed(val index: Int, val width: Double, val height: Double)
+    /** A page of the joined PDF: its index there, and its size in document pixels. */
+    private class JoinedPage(val index: Int, val width: Double, val height: Double)
 
-    /** The joined-file page for [paper] and its size in document pixels, or null when it is not there. */
-    private fun place(paper: PdfPaper, pdf: JoinedPdf?, dpi: Int): Placed? {
-        if (pdf == null || paper.pageIndex < 0 || paper.pageIndex >= pdf.pageSizes.size / 2) return null
-        val w = pdf.pageSizes[2 * paper.pageIndex]
-        val h = pdf.pageSizes[2 * paper.pageIndex + 1]
+    /**
+     * Finds the page of the joined PDF that [background] names, and converts its size from PDF
+     * points to document pixels. Null when the PDF was not joined or has no such page.
+     */
+    private fun pageInJoinedPdf(background: PdfPaper, pdf: JoinedPdf?, dpi: Int): JoinedPage? {
+        if (pdf == null || background.pageIndex < 0 || background.pageIndex >= pdf.pageSizes.size / 2) return null
+        val w = pdf.pageSizes[2 * background.pageIndex]
+        val h = pdf.pageSizes[2 * background.pageIndex + 1]
         if (w < 1f || h < 1f) return null
-        return Placed(pdf.firstPage + paper.pageIndex, w / 72.0 * dpi, h / 72.0 * dpi)
+        return JoinedPage(pdf.firstPage + background.pageIndex, w / 72.0 * dpi, h / 72.0 * dpi)
     }
 
-    private fun fillsPage(p: PdfPaper, page: SdocxPage): Boolean =
+    /** Whether the PDF is drawn over the whole page, give or take [EDGE_SLACK]. */
+    private fun coversWholePage(p: PdfPaper, page: SdocxPage): Boolean =
         abs(p.left) <= EDGE_SLACK && abs(p.top) <= EDGE_SLACK &&
             abs(p.right - page.width) <= EDGE_SLACK && abs(p.bottom - page.height) <= EDGE_SLACK
 
@@ -133,7 +138,7 @@ object SamsungImport {
      * The pages Samsung Notes shows. It keeps an empty page at the end that repeats the one before
      * it, which it does not show; those are dropped.
      */
-    internal fun shownPages(note: SdocxNote): List<SdocxPage> {
+    internal fun visiblePages(note: SdocxNote): List<SdocxPage> {
         val pages = note.pages.toMutableList()
         while (pages.size > 1) {
             val last = pages.last()
@@ -148,7 +153,7 @@ object SamsungImport {
     }
 
     /** One Samsung stroke as an xnotes stroke, scaled from page units by [scale]. */
-    private fun stroke(s: SdocxStroke, mapping: PenMapping, scale: Double): Stroke {
+    private fun toXnotesStroke(s: SdocxStroke, mapping: PenMapping, scale: Double): Stroke {
         val tool = mapping.tool
         val argb = s.argb ?: 0xFF000000.toInt()
         val color = Rgba.fromArgb(argb)

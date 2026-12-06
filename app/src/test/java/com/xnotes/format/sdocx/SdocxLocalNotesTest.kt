@@ -30,13 +30,13 @@ class SdocxLocalNotesTest {
                 }
                 // Pretend every PDF has pages shaped like the Samsung pages drawn on them.
                 var first = 0
-                val joined = SamsungImport.pdfsToJoin(note).map { id ->
+                val joined = SamsungImport.pdfMediaIdsToJoin(note).map { id ->
                     val count = note.pages.flatMap { it.pdf }.filter { it.mediaId == id }.maxOf { it.pageIndex } + 1
                     val shape = note.pages.first { p -> p.pdf.any { it.mediaId == id } }
                     val sizes = FloatArray(2 * count) { if (it % 2 == 0) shape.width * 0.5f else shape.height * 0.5f }
                     SamsungImport.JoinedPdf(id, first, sizes).also { first += count }
                 }
-                val r = SamsungImport.build(note, File("joined.pdf"), joined).report
+                val r = SamsungImport.buildDocument(note, File("joined.pdf"), joined).report
                 assertEquals(0, r.pdfPagesMissing)
                 val pens = note.pages.flatMap { p -> p.layers.flatMap { it.strokes } }
                     .groupingBy { it.penName?.substringAfterLast('.') ?: "?" }.eachCount()

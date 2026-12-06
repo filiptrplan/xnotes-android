@@ -75,7 +75,7 @@ internal object SdocxObjectTypes {
     const val CONTAINER = 4
     const val STROKE_GROUP = 100
 
-    fun name(type: Int): String = when (type) {
+    fun displayName(type: Int): String = when (type) {
         1 -> "stroke"
         2 -> "text box"
         3 -> "image"

@@ -18,8 +18,8 @@ internal class Frame(
 ) {
     companion object {
         /** Reads the frame header at [at], which must end by [limit]. */
-        fun read(buf: ByteArray, at: Int, limit: Int): Frame {
-            val r = LeBytes(buf, at, limit)
+        fun readAt(buf: ByteArray, at: Int, limit: Int): Frame {
+            val r = LittleEndianReader(buf, at, limit)
             val size = r.size()
             val type = r.u16().toShort().toInt()
             val flex = r.size()
@@ -33,11 +33,11 @@ internal class Frame(
         }
 
         /** The frames of the payload [start]..[end], in order. */
-        fun chain(buf: ByteArray, start: Int, end: Int): List<Frame> {
+        fun readChain(buf: ByteArray, start: Int, end: Int): List<Frame> {
             val out = ArrayList<Frame>(3)
             var at = start
             while (at < end) {
-                val f = read(buf, at, end)
+                val f = readAt(buf, at, end)
                 if (f.end <= at) break
                 out.add(f)
                 at = f.end
@@ -65,24 +65,24 @@ internal object StrokeDecoder {
      * The stroke in [frame], or null for one that draws nothing here: no points, or an eraser
      * stroke. [strings] resolves pen-name ids.
      */
-    fun decode(buf: ByteArray, frame: Frame, strings: Map<Int, String>): SdocxStroke? {
-        val r = LeBytes(buf, frame.fixedStart, frame.end)
+    fun decodeStroke(buf: ByteArray, frame: Frame, strings: Map<Int, String>): SdocxStroke? {
+        val r = LittleEndianReader(buf, frame.fixedStart, frame.end)
         val n = r.u16()
-        if (n == 0 || frame.properties.bit(PROP_ERASER)) return null
+        if (n == 0 || frame.properties.hasBit(PROP_ERASER)) return null
         val xs = DoubleArray(n)
         val ys = DoubleArray(n)
         val ps = FloatArray(n)
         val ts = IntArray(n)
-        val tilt = frame.properties.bit(PROP_TILT)
-        if (frame.properties.bit(PROP_COMPRESSED)) {
+        val tilt = frame.properties.hasBit(PROP_TILT)
+        if (frame.properties.hasBit(PROP_COMPRESSED)) {
             xs[0] = r.f64()
             ys[0] = r.f64()
             for (i in 1 until n) {
-                xs[i] = xs[i - 1] + coordDelta(r.u16())
-                ys[i] = ys[i - 1] + coordDelta(r.u16())
+                xs[i] = xs[i - 1] + decodeCoordinateDelta(r.u16())
+                ys[i] = ys[i - 1] + decodeCoordinateDelta(r.u16())
             }
             ps[0] = r.f32()
-            for (i in 1 until n) ps[i] = ps[i - 1] + unitDelta(r.u16())
+            for (i in 1 until n) ps[i] = ps[i - 1] + decodeUnitDelta(r.u16())
             r.skip(4) // first timestamp; only the offsets from it are kept
             for (i in 1 until n) ts[i] = ts[i - 1] + r.u16()
             if (tilt) r.skip(2 * (4 + 2 * (n - 1)))
@@ -108,7 +108,7 @@ internal object StrokeDecoder {
             argb = style.argb,
             size = style.size,
             penName = style.penName,
-            straight = frame.properties.bit(PROP_STRAIGHT),
+            straight = frame.properties.hasBit(PROP_STRAIGHT),
         )
     }
 
@@ -121,17 +121,17 @@ internal object StrokeDecoder {
      */
     private fun readStyle(buf: ByteArray, frame: Frame, strings: Map<Int, String>): Style {
         val f = frame.fields
-        val r = LeBytes(buf, frame.flexStart, frame.end)
+        val r = LittleEndianReader(buf, frame.flexStart, frame.end)
         var argb: Int? = null
         var size: Float? = null
         var legacyName: String? = null
         var name: String? = null
         try {
-            if (f.bit(FIELD_LEGACY_PEN_NAME)) legacyName = strings[r.i32()]
-            if (f.bit(FIELD_ADVANCED_SETTINGS)) r.skip(4)
-            if (f.bit(FIELD_COLOR)) argb = r.i32()
-            if (f.bit(FIELD_SIZE)) size = r.f32()
-            if (!f.bit(4) && !f.bit(5) && !f.bit(6) && f.bit(FIELD_PEN_NAME)) name = strings[r.i32()]
+            if (f.hasBit(FIELD_LEGACY_PEN_NAME)) legacyName = strings[r.i32()]
+            if (f.hasBit(FIELD_ADVANCED_SETTINGS)) r.skip(4)
+            if (f.hasBit(FIELD_COLOR)) argb = r.i32()
+            if (f.hasBit(FIELD_SIZE)) size = r.f32()
+            if (!f.hasBit(4) && !f.hasBit(5) && !f.hasBit(6) && f.hasBit(FIELD_PEN_NAME)) name = strings[r.i32()]
         } catch (_: SdocxFormatException) {
             // A short field area keeps what was read before it.
         }
@@ -139,13 +139,13 @@ internal object StrokeDecoder {
     }
 
     /** A coordinate delta: sign bit, then a magnitude with 5 fraction bits. */
-    fun coordDelta(raw: Int): Double {
+    fun decodeCoordinateDelta(raw: Int): Double {
         val m = (raw and 0x7FFF) / 32.0
         return if (raw and 0x8000 != 0) -m else m
     }
 
     /** A pressure, tilt or orientation delta: sign bit, then a magnitude with 12 fraction bits. */
-    fun unitDelta(raw: Int): Float {
+    fun decodeUnitDelta(raw: Int): Float {
         val m = (raw and 0x7FFF) / 4096f
         return if (raw and 0x8000 != 0) -m else m
     }

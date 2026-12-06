@@ -35,7 +35,7 @@ object SamsungPens {
     )
 
     /** The mapping for [penName], and whether the name was recognised; unknown names draw as a pen. */
-    fun map(penName: String?): Pair<PenMapping, Boolean> {
+    fun mapPenName(penName: String?): Pair<PenMapping, Boolean> {
         val root = penName?.substringAfterLast('.')?.lowercase() ?: return PEN to false
         for ((key, mapping) in families) if (key in root) return mapping to true
         return PEN to false

@@ -44,7 +44,7 @@ class SamsungImportTest {
     @Test
     fun pdfsAreJoinedInOrderOfFirstUse() {
         val n = note(page("1", listOf(paper(5, 0))), page("2", listOf(paper(2, 0))), page("3", listOf(paper(5, 2))))
-        assertEquals(listOf(5, 2), SamsungImport.pdfsToJoin(n))
+        assertEquals(listOf(5, 2), SamsungImport.pdfMediaIdsToJoin(n))
     }
 
     @Test
@@ -55,7 +55,7 @@ class SamsungImportTest {
             page("3", listOf(paper(5, 2))),
         )
         val joined = File("joined.pdf")
-        val r = SamsungImport.build(n, joined, listOf(SamsungImport.JoinedPdf(5, 0, sizeA), SamsungImport.JoinedPdf(2, 3, sizeB)), dpi = 144)
+        val r = SamsungImport.buildDocument(n, joined, listOf(SamsungImport.JoinedPdf(5, 0, sizeA), SamsungImport.JoinedPdf(2, 3, sizeB)), dpi = 144)
         val pages = r.document.pages
         assertSame(joined, r.document.pdfFile)
         assertEquals(listOf(2, 3, 2), pages.map { it.pdfPage })
@@ -73,7 +73,7 @@ class SamsungImportTest {
     fun inkIsScaledWithThePage() {
         val n = note(page("1", listOf(paper(0, 0)), listOf(stroke("FountainPen", size = 4f))))
         // A PDF page half as big in points: everything is drawn at half scale.
-        val r = SamsungImport.build(n, File("j.pdf"), listOf(SamsungImport.JoinedPdf(0, 0, sizeB)), dpi = 144)
+        val r = SamsungImport.buildDocument(n, File("j.pdf"), listOf(SamsungImport.JoinedPdf(0, 0, sizeB)), dpi = 144)
         val s = r.document.pages.single().items.single() as Stroke
         assertEquals(50.0, s.xAt(0), 1e-6)
         assertEquals(200.0, s.yAt(1), 1e-6)
@@ -89,7 +89,7 @@ class SamsungImportTest {
             stroke("Pencil2"),
             stroke("SomethingNew"),
         )))
-        val r = SamsungImport.build(n, null, emptyList())
+        val r = SamsungImport.buildDocument(n, null, emptyList())
         val tools = r.document.pages.single().items.map { (it as Stroke).tool }
         assertEquals(listOf(Tool.PEN, Tool.HIGHLIGHTER, Tool.CALLIGRAPHY, Tool.PEN, Tool.PEN), tools)
         val marker = r.document.pages.single().items[1] as Stroke
@@ -105,7 +105,7 @@ class SamsungImportTest {
 
     @Test
     fun aPageWithoutPdfIsAPlainA4WidePage() {
-        val r = SamsungImport.build(note(page("1", strokes = listOf(stroke("FountainPen")))), null, emptyList())
+        val r = SamsungImport.buildDocument(note(page("1", strokes = listOf(stroke("FountainPen")))), null, emptyList())
         val p = r.document.pages.single()
         assertNull(p.pdfPage)
         assertNull(r.document.pdfFile)
@@ -116,10 +116,10 @@ class SamsungImportTest {
     @Test
     fun aHiddenRepeatOfTheLastPageIsDropped() {
         val n = note(page("1", listOf(paper(0, 0)), listOf(stroke("FountainPen"))), page("2", listOf(paper(0, 0))))
-        assertEquals(1, SamsungImport.shownPages(n).size)
+        assertEquals(1, SamsungImport.visiblePages(n).size)
         // A last page that differs from the one before it is shown, empty or not.
         val m = note(page("1", listOf(paper(0, 0))), page("2", listOf(paper(0, 1))))
-        assertEquals(2, SamsungImport.shownPages(m).size)
+        assertEquals(2, SamsungImport.visiblePages(m).size)
     }
 
     @Test
@@ -129,7 +129,7 @@ class SamsungImportTest {
             page("2", strokes = listOf(stroke("FountainPen")), visible = false, height = 1000),
             body = "typed",
         )
-        val r = SamsungImport.build(n, null, emptyList())
+        val r = SamsungImport.buildDocument(n, null, emptyList())
         assertEquals(mapOf("image" to 2, "text box" to 1), r.report.skippedObjects)
         assertEquals(1, r.report.hiddenStrokes)
         assertEquals(1, r.report.strokes)
