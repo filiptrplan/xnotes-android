@@ -1,0 +1,140 @@
+package com.xnotes.format.sdocx
+
+import com.xnotes.core.model.Stroke
+import com.xnotes.core.tools.Tool
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNull
+import org.junit.Assert.assertSame
+import org.junit.Assert.assertTrue
+import org.junit.Test
+import java.io.File
+
+class SamsungImportTest {
+
+    private fun stroke(pen: String?, argb: Int = 0xFF102030.toInt(), size: Float = 4f, vararg pts: Pair<Double, Double> = arrayOf(100.0 to 200.0, 300.0 to 400.0)) =
+        SdocxStroke(
+            xs = pts.map { it.first }.toDoubleArray(),
+            ys = pts.map { it.second }.toDoubleArray(),
+            pressures = FloatArray(pts.size) { 0.5f },
+            times = IntArray(pts.size) { it * 10 },
+            argb = argb,
+            size = size,
+            penName = pen?.let { "com.samsung.android.sdk.pen.pen.preload.$it" },
+            straight = false,
+        )
+
+    private fun page(
+        uuid: String,
+        pdf: List<PdfPaper> = emptyList(),
+        strokes: List<SdocxStroke> = emptyList(),
+        skipped: Map<Int, Int> = emptyMap(),
+        height: Int = 2000,
+        visible: Boolean = true,
+    ) = SdocxPage(uuid, 1752, height, null, pdf, false, listOf(SdocxLayer(visible, strokes, skipped)))
+
+    private fun paper(media: Int, index: Int, height: Int = 2000) = PdfPaper(media, index, 0, 0, 1752, height)
+
+    private fun note(vararg pages: SdocxPage, body: String? = null) = SdocxNote(pages.toList(), emptyMap(), "t", body)
+
+    // A 1752 x 2000-unit page as PDF points (width, height) that keep its shape.
+    private val sizeA = floatArrayOf(876f, 1000f, 876f, 1000f, 876f, 1000f)
+    private val sizeB = floatArrayOf(438f, 500f)
+
+    @Test
+    fun pdfsAreJoinedInOrderOfFirstUse() {
+        val n = note(page("1", listOf(paper(5, 0))), page("2", listOf(paper(2, 0))), page("3", listOf(paper(5, 2))))
+        assertEquals(listOf(5, 2), SamsungImport.pdfsToJoin(n))
+    }
+
+    @Test
+    fun pagesPointAtTheirPageOfTheJoinedPdf() {
+        val n = note(
+            page("1", listOf(paper(5, 2)), listOf(stroke("FountainPen"))),
+            page("2", listOf(paper(2, 0))),
+            page("3", listOf(paper(5, 2))),
+        )
+        val joined = File("joined.pdf")
+        val r = SamsungImport.build(n, joined, listOf(SamsungImport.JoinedPdf(5, 0, sizeA), SamsungImport.JoinedPdf(2, 3, sizeB)), dpi = 144)
+        val pages = r.document.pages
+        assertSame(joined, r.document.pdfFile)
+        assertEquals(listOf(2, 3, 2), pages.map { it.pdfPage })
+        // 876 pt at 144 dpi is 1752 px: Samsung's units at scale 1.
+        assertEquals(1752.0, pages[0].width, 1e-9)
+        assertEquals(2000.0, pages[0].height, 1e-9)
+        assertEquals(876.0, pages[1].width, 1e-9)
+        val s = pages[0].items.single() as Stroke
+        assertEquals(100.0, s.xAt(0), 1e-6)
+        assertEquals(400.0, s.yAt(1), 1e-6)
+        assertEquals(0, r.report.pdfPagesMissing)
+    }
+
+    @Test
+    fun inkIsScaledWithThePage() {
+        val n = note(page("1", listOf(paper(0, 0)), listOf(stroke("FountainPen", size = 4f))))
+        // A PDF page half as big in points: everything is drawn at half scale.
+        val r = SamsungImport.build(n, File("j.pdf"), listOf(SamsungImport.JoinedPdf(0, 0, sizeB)), dpi = 144)
+        val s = r.document.pages.single().items.single() as Stroke
+        assertEquals(50.0, s.xAt(0), 1e-6)
+        assertEquals(200.0, s.yAt(1), 1e-6)
+        assertEquals(2.0, s.config.baseWidth, 1e-6)
+    }
+
+    @Test
+    fun pensMapToTools() {
+        val n = note(page("1", strokes = listOf(
+            stroke("FountainPen"),
+            stroke("Marker4", argb = 0x47FFEE00),
+            stroke("MontblancCalligraphyPen"),
+            stroke("Pencil2"),
+            stroke("SomethingNew"),
+        )))
+        val r = SamsungImport.build(n, null, emptyList())
+        val tools = r.document.pages.single().items.map { (it as Stroke).tool }
+        assertEquals(listOf(Tool.PEN, Tool.HIGHLIGHTER, Tool.CALLIGRAPHY, Tool.PEN, Tool.PEN), tools)
+        val marker = r.document.pages.single().items[1] as Stroke
+        assertEquals(255, marker.config.rgba.a)
+        assertEquals(0x47 / 255.0, marker.config.highlighterAlpha, 1e-9)
+        val pencil = r.document.pages.single().items[3] as Stroke
+        assertTrue(pencil.config.opacityEnabled)
+        assertEquals(0.85, pencil.config.opacity, 1e-9)
+        val pen = r.document.pages.single().items[0] as Stroke
+        assertFalse(pen.config.opacityEnabled)
+        assertEquals(setOf("SomethingNew"), r.report.unknownPens)
+    }
+
+    @Test
+    fun aPageWithoutPdfIsAPlainA4WidePage() {
+        val r = SamsungImport.build(note(page("1", strokes = listOf(stroke("FountainPen")))), null, emptyList())
+        val p = r.document.pages.single()
+        assertNull(p.pdfPage)
+        assertNull(r.document.pdfFile)
+        assertEquals(1240.157, p.width, 1e-3)
+        assertEquals(2000 * p.width / 1752, p.height, 1e-9)
+    }
+
+    @Test
+    fun aHiddenRepeatOfTheLastPageIsDropped() {
+        val n = note(page("1", listOf(paper(0, 0)), listOf(stroke("FountainPen"))), page("2", listOf(paper(0, 0))))
+        assertEquals(1, SamsungImport.shownPages(n).size)
+        // A last page that differs from the one before it is shown, empty or not.
+        val m = note(page("1", listOf(paper(0, 0))), page("2", listOf(paper(0, 1))))
+        assertEquals(2, SamsungImport.shownPages(m).size)
+    }
+
+    @Test
+    fun theReportSaysWhatWasLeftOut() {
+        val n = note(
+            page("1", listOf(paper(9, 0)), listOf(stroke("FountainPen")), skipped = mapOf(3 to 2, 2 to 1)),
+            page("2", strokes = listOf(stroke("FountainPen")), visible = false, height = 1000),
+            body = "typed",
+        )
+        val r = SamsungImport.build(n, null, emptyList())
+        assertEquals(mapOf("image" to 2, "text box" to 1), r.report.skippedObjects)
+        assertEquals(1, r.report.hiddenStrokes)
+        assertEquals(1, r.report.strokes)
+        assertEquals(1, r.report.pdfPagesMissing)
+        assertTrue(r.report.typedTextSkipped)
+        assertNull(r.document.pages[0].pdfPage)
+    }
+}
