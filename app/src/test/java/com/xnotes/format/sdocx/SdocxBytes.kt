@@ -58,9 +58,19 @@ internal class SdocxBytes {
 
         /**
          * A compressed stroke frame through [points] (page units, each a multiple of 1/32), with
-         * [pressures], times 0, 10, 20…, and style fields color, size and pen name id 7.
+         * [pressures], times 0, 10, 20…, and style fields color, size and pen name id 7, unless
+         * [style] gives the field mask and bytes. [extraProps] are or-ed into the properties.
          */
-        fun strokeFrame(points: List<Pair<Double, Double>>, pressures: List<Float>, argb: Int, size: Float, penId: Int, straight: Boolean = false): ByteArray {
+        fun strokeFrame(
+            points: List<Pair<Double, Double>>,
+            pressures: List<Float>,
+            argb: Int,
+            size: Float,
+            penId: Int,
+            straight: Boolean = false,
+            extraProps: Long = 0L,
+            style: Pair<Long, ByteArray>? = null,
+        ): ByteArray {
             val n = points.size
             val b = SdocxBytes().u16(n)
             if (n > 0) {
@@ -75,10 +85,10 @@ internal class SdocxBytes {
                 for (i in 1 until n) b.u16(10)
             }
             b.u8(0).u8(0)
-            var props = 0x1L or 0x20L
+            var props = 0x1L or 0x20L or extraProps
             if (straight) props = props or (1L shl 13)
-            val fields = (1L shl 2) or (1L shl 3) or (1L shl 7)
-            val flex = SdocxBytes().i32(argb).f32(size).i32(penId).toByteArray()
+            val fields = style?.first ?: ((1L shl 2) or (1L shl 3) or (1L shl 7))
+            val flex = style?.second ?: SdocxBytes().i32(argb).f32(size).i32(penId).toByteArray()
             return frame(1, props, fields, b.toByteArray(), flex)
         }
 

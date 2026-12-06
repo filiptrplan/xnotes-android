@@ -65,8 +65,21 @@ class SdocxStroke(
     val penName: String?,
     /** Drawn with Samsung's straight-line mode. */
     val straight: Boolean,
+    /**
+     * Drawn with the pen's taper turned off, so pressure does not change its width. Samsung stores
+     * this as "fixed width" on most pens and as "fixed opacity" on the pencil.
+     */
+    val fixedWidth: Boolean = false,
+    /** Samsung's line type: [LINE_SOLID], [LINE_DASHED] or [LINE_DOTTED]; other values draw solid. */
+    val lineType: Int = LINE_SOLID,
 ) {
     val count: Int get() = xs.size
+
+    companion object {
+        const val LINE_SOLID = 0
+        const val LINE_DASHED = 1
+        const val LINE_DOTTED = 2
+    }
 }
 
 /** Names for the object type ids, for reports. */

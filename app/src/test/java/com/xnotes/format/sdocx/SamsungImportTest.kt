@@ -12,7 +12,14 @@ import java.io.File
 
 class SamsungImportTest {
 
-    private fun stroke(pen: String?, argb: Int = 0xFF102030.toInt(), size: Float = 4f, vararg pts: Pair<Double, Double> = arrayOf(100.0 to 200.0, 300.0 to 400.0)) =
+    private fun stroke(
+        pen: String?,
+        argb: Int = 0xFF102030.toInt(),
+        size: Float = 4f,
+        vararg pts: Pair<Double, Double> = arrayOf(100.0 to 200.0, 300.0 to 400.0),
+        fixedWidth: Boolean = false,
+        lineType: Int = SdocxStroke.LINE_SOLID,
+    ) =
         SdocxStroke(
             xs = pts.map { it.first }.toDoubleArray(),
             ys = pts.map { it.second }.toDoubleArray(),
@@ -22,6 +29,8 @@ class SamsungImportTest {
             size = size,
             penName = pen?.let { "com.samsung.android.sdk.pen.pen.preload.$it" },
             straight = false,
+            fixedWidth = fixedWidth,
+            lineType = lineType,
         )
 
     private fun page(
@@ -101,6 +110,29 @@ class SamsungImportTest {
         val pen = r.document.pages.single().items[0] as Stroke
         assertFalse(pen.config.opacityEnabled)
         assertEquals(setOf("SomethingNew"), r.report.unknownPens)
+    }
+
+    @Test
+    fun anUntaperedPenIgnoresPressure() {
+        val n = note(page("1", strokes = listOf(stroke("InkPen2"), stroke("InkPen2", fixedWidth = true))))
+        val (tapered, fixed) = SamsungImport.buildDocument(n, null, emptyList()).document.pages.single().items.map { it as Stroke }
+        assertTrue(tapered.config.pressureEnabled)
+        assertFalse(fixed.config.pressureEnabled)
+    }
+
+    @Test
+    fun dashedAndDottedLinesBecomeTheDashedPen() {
+        val n = note(page("1", strokes = listOf(
+            stroke("InkPen2", lineType = SdocxStroke.LINE_DASHED),
+            stroke("InkPen2", lineType = SdocxStroke.LINE_DOTTED),
+            stroke("Marker4", argb = 0x47FFEE00, lineType = SdocxStroke.LINE_DASHED),
+        )))
+        val (dashed, dotted, marker) = SamsungImport.buildDocument(n, null, emptyList()).document.pages.single().items.map { it as Stroke }
+        assertEquals(Tool.DASHED, dashed.tool)
+        assertEquals(Tool.DASHED, dotted.tool)
+        assertTrue(dotted.config.dashLength < dotted.config.baseWidth)
+        assertTrue(dashed.config.dashLength > dashed.config.baseWidth)
+        assertEquals(Tool.HIGHLIGHTER, marker.tool)
     }
 
     @Test

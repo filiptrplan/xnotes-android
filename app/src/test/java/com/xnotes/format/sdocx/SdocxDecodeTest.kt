@@ -46,6 +46,40 @@ class SdocxDecodeTest {
         assertTrue(s.straight)
     }
 
+    /** The style fields of a dotted ballpoint stroke, as Samsung Notes 4 wrote them. */
+    private val dottedBallpointFields = 0x678EL
+    private val dottedBallpointStyle = (
+        "05000000" + "030303ff" + "ade70940" + "04000000" + "ade70940" + "04000000" + "01000000" + "c3f5a83e" + "0200"
+        ).chunked(2).map { it.toInt(16).toByte() }.toByteArray()
+
+    @Test
+    fun readsTheLineTypeAfterTheOtherStyleFields() {
+        val pen = mapOf(4 to "com.samsung.android.sdk.pen.pen.preload.InkPen2")
+        val frame = strokeFrame(points, pressures, 0, 0f, 0, style = dottedBallpointFields to dottedBallpointStyle)
+        val bytes = page("p1", 1752, 2000, emptyList(), listOf(objectRecord(1, "s1", 42L, listOf(baseFrame("s1", 42L), frame))))
+        val s = PageDecoder.decodePage(bytes, pen).layers.single().strokes.single()
+        assertEquals(SdocxStroke.LINE_DOTTED, s.lineType)
+        assertEquals(pen[4], s.penName)
+        assertEquals(0xFF030303.toInt(), s.argb)
+        assertEquals(2.1547, s.size!!.toDouble(), 1e-4)
+    }
+
+    @Test
+    fun aStrokeIsSolidAndTaperedUnlessItSaysOtherwise() {
+        val s = PageDecoder.decodePage(page("p1", 1752, 2000, emptyList(), listOf(stroke("s1"))), pens).layers.single().strokes.single()
+        assertEquals(SdocxStroke.LINE_SOLID, s.lineType)
+        assertFalse(s.fixedWidth)
+    }
+
+    @Test
+    fun fixedWidthAndFixedOpacityBothTurnTheTaperOff() {
+        for (bit in listOf(4, 11)) {
+            val frame = strokeFrame(points, pressures, 0, 1f, 7, extraProps = 1L shl bit)
+            val bytes = page("p1", 1752, 2000, emptyList(), listOf(objectRecord(1, "s1", 42L, listOf(baseFrame("s1", 42L), frame))))
+            assertTrue("bit $bit", PageDecoder.decodePage(bytes, pens).layers.single().strokes.single().fixedWidth)
+        }
+    }
+
     @Test
     fun readsPdfRecordsAndBackground() {
         val pdf = listOf(PdfPaper(mediaId = 3, pageIndex = 7, left = 0, top = 0, right = 1752, bottom = 2000))

@@ -53,6 +53,8 @@ internal object StrokeDecoder {
     private const val PROP_COMPRESSED = 0
     private const val PROP_TILT = 2
     private const val PROP_ERASER = 3
+    private const val PROP_FIXED_WIDTH = 4
+    private const val PROP_FIXED_OPACITY = 11
     private const val PROP_STRAIGHT = 13
 
     private const val FIELD_LEGACY_PEN_NAME = 0
@@ -60,6 +62,10 @@ internal object StrokeDecoder {
     private const val FIELD_COLOR = 2
     private const val FIELD_SIZE = 3
     private const val FIELD_PEN_NAME = 7
+    private const val FIELD_LINE_TYPE = 14
+
+    /** Four-byte fields between the pen name and the line type: fixed width, size level, particle density, initial tolerance. */
+    private val FOUR_BYTE_FIELDS_BEFORE_LINE_TYPE = intArrayOf(8, 9, 10, 13)
 
     /**
      * The stroke in [frame], or null for one that draws nothing here: no points, or an eraser
@@ -109,15 +115,17 @@ internal object StrokeDecoder {
             size = style.size,
             penName = style.penName,
             straight = frame.properties.hasBit(PROP_STRAIGHT),
+            fixedWidth = frame.properties.hasBit(PROP_FIXED_WIDTH) || frame.properties.hasBit(PROP_FIXED_OPACITY),
+            lineType = style.lineType,
         )
     }
 
-    private class Style(val argb: Int?, val size: Float?, val penName: String?)
+    private class Style(val argb: Int?, val size: Float?, val penName: String?, val lineType: Int)
 
     /**
-     * The optional style fields, read in bit order up to the pen name. Fields 0 to 3 and 7 are
-     * four bytes each; 4 to 6 have layouts that are not settled, so when one of them is present
-     * the pen name that would follow is not read.
+     * The optional style fields, read in bit order up to the line type. Fields 0 to 3, 7 to 10 and
+     * 13 are four bytes each, and the line type is two. 4 to 6, 11 and 12 have layouts that are not
+     * settled, so when one of them is present the fields that would follow it are not read.
      */
     private fun readStyle(buf: ByteArray, frame: Frame, strings: Map<Int, String>): Style {
         val f = frame.fields
@@ -126,16 +134,23 @@ internal object StrokeDecoder {
         var size: Float? = null
         var legacyName: String? = null
         var name: String? = null
+        var lineType = SdocxStroke.LINE_SOLID
         try {
             if (f.hasBit(FIELD_LEGACY_PEN_NAME)) legacyName = strings[r.i32()]
             if (f.hasBit(FIELD_ADVANCED_SETTINGS)) r.skip(4)
             if (f.hasBit(FIELD_COLOR)) argb = r.i32()
             if (f.hasBit(FIELD_SIZE)) size = r.f32()
-            if (!f.hasBit(4) && !f.hasBit(5) && !f.hasBit(6) && f.hasBit(FIELD_PEN_NAME)) name = strings[r.i32()]
+            if (!f.hasBit(4) && !f.hasBit(5) && !f.hasBit(6)) {
+                if (f.hasBit(FIELD_PEN_NAME)) name = strings[r.i32()]
+                if (!f.hasBit(11) && !f.hasBit(12)) {
+                    for (bit in FOUR_BYTE_FIELDS_BEFORE_LINE_TYPE) if (f.hasBit(bit)) r.skip(4)
+                    if (f.hasBit(FIELD_LINE_TYPE)) lineType = r.u16()
+                }
+            }
         } catch (_: SdocxFormatException) {
             // A short field area keeps what was read before it.
         }
-        return Style(argb, size?.takeIf { it.isFinite() && it > 0f }, name ?: legacyName)
+        return Style(argb, size?.takeIf { it.isFinite() && it > 0f }, name ?: legacyName, lineType)
     }
 
     /** A coordinate delta: sign bit, then a magnitude with 5 fraction bits. */

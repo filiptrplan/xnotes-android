@@ -154,7 +154,8 @@ object SamsungImport {
 
     /** One Samsung stroke as an xnotes stroke, scaled from page units by [scale]. */
     private fun toXnotesStroke(s: SdocxStroke, mapping: PenMapping, scale: Double): Stroke {
-        val tool = mapping.tool
+        val dashed = s.lineType == SdocxStroke.LINE_DASHED || s.lineType == SdocxStroke.LINE_DOTTED
+        val tool = if (dashed && mapping.tool != Tool.HIGHLIGHTER) Tool.DASHED else mapping.tool
         val argb = s.argb ?: 0xFF000000.toInt()
         val color = Rgba.fromArgb(argb)
         val alpha = color.a / 255.0 * mapping.opacity
@@ -172,7 +173,8 @@ object SamsungImport {
                 rgba = color.copy(a = 255),
                 opacityEnabled = alpha < 1.0,
                 opacity = alpha.coerceIn(ToolConfig.OPACITY_MIN, 1.0),
-            )
+                pressureEnabled = base.pressureEnabled && !s.fixedWidth,
+            ).let { if (tool == Tool.DASHED) withSamsungDashes(it, s.lineType) else it }
         }
         val n = s.count
         val xs = DoubleArray(n) { s.xs[it] * scale }
@@ -186,5 +188,19 @@ object SamsungImport {
         val stroke = Stroke(tool, config, emptyList(), straight = s.straight, smoothScale = smoothScale)
         stroke.setSamples(xs, ys, ps, ts, n)
         return stroke
+    }
+
+    /**
+     * Samsung's dash rhythm, measured on its ballpoint, in pen widths. xnotes caps each dash with a
+     * round end half a width long, which lengthens the dash and shortens the gap by a width, so the
+     * dot is a dash of almost no length.
+     */
+    private fun withSamsungDashes(config: ToolConfig, lineType: Int): ToolConfig {
+        val w = config.baseWidth
+        return if (lineType == SdocxStroke.LINE_DOTTED) {
+            config.copy(dashLength = 0.2 * w, dashGap = 2.0 * w)
+        } else {
+            config.copy(dashLength = 3.0 * w, dashGap = 3.0 * w)
+        }
     }
 }
