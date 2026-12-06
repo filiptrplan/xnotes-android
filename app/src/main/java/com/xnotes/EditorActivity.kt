@@ -285,7 +285,7 @@ class EditorActivity : ComponentActivity() {
         importUri(intent)?.let { pendingImport = it }
     }
 
-    // The PDF or markdown uri carried by an inbound VIEW ("Open with") or SEND ("Share") intent, else null.
+    // The PDF, markdown or Samsung note uri carried by an inbound VIEW ("Open with") or SEND ("Share") intent, else null.
     private fun importUri(intent: Intent?): Uri? = when (intent?.action) {
         // Only the import filters take VIEW, but a task started by another build's filters keeps its intent.
         Intent.ACTION_VIEW -> intent.data?.takeIf { (intent.type ?: runCatching { contentResolver.getType(it) }.getOrNull()) in IMPORT_TYPES }
@@ -465,6 +465,20 @@ private fun EditorScreen(
         if (uris.isNotEmpty()) {
             backstageView = com.xnotes.ui.BackstageView.HOME
             editor.tabs.showHome() // land on backstage to name the single pick, or to run the batch
+        }
+    }
+    // "Import Samsung note" works like "Import PDF", but takes any file: storage apps other than
+    // Samsung's own have no type for a .sdocx, so a picker limited to its type would grey it out.
+    val importSamsungLauncher = rememberLauncherForActivityResult(ActivityResultContracts.OpenMultipleDocuments()) { uris ->
+        fun stemOf(u: android.net.Uri) = com.xnotes.core.util.Paths.stem(displayNameOf(resolver, u) ?: "Note")
+        when {
+            uris.isEmpty() -> Unit
+            uris.size == 1 -> editor.requestImport(stemOf(uris[0]), uris[0].toString(), com.xnotes.ui.ImportKind.SAMSUNG)
+            else -> editor.requestImports(uris.map { com.xnotes.ui.PendingImport(stemOf(it), it.toString(), com.xnotes.ui.ImportKind.SAMSUNG) })
+        }
+        if (uris.isNotEmpty()) {
+            backstageView = com.xnotes.ui.BackstageView.HOME
+            editor.tabs.showHome()
         }
     }
     // A PDF "Save as" destination. The note is already rendered into [pendingExportTemp]
@@ -1066,7 +1080,7 @@ private fun EditorScreen(
         }
     }
 
-    // A PDF or markdown file opened from another app ("Open with"/Share): set up a pending import
+    // A PDF, markdown or Samsung Notes file opened from another app ("Open with"/Share): set up a pending import
     // and land on the backstage so its name dialog appears, exactly like the in-app "Import PDF"
     // button. With no folder chosen yet, fall back to App storage so the explorer renders and the
     // note autosaves. A markdown file becomes a new note whose text it is.
@@ -1074,11 +1088,10 @@ private fun EditorScreen(
         val src = importUri ?: return@LaunchedEffect
         onImportConsumed() // consume once; the body has no suspend point so it runs to completion
         val name = displayNameOf(resolver, src)
-        val markdown = runCatching { resolver.getType(src) }.getOrNull() in MARKDOWN_TYPES ||
-            name?.substringAfterLast('.', "")?.lowercase() in MARKDOWN_EXTENSIONS
+        val kind = importKindOf(runCatching { resolver.getType(src) }.getOrNull(), name)
         val stem = com.xnotes.core.util.Paths.stem(name ?: "Document")
         if (editor.browseRoot == null) editor.useInternalStorage()
-        editor.requestImport(stem, src.toString(), markdown)
+        editor.requestImport(stem, src.toString(), kind)
         backstageView = com.xnotes.ui.BackstageView.HOME
         goHome()
     }
@@ -1112,6 +1125,7 @@ private fun EditorScreen(
                 onImportFont = importFont,
                 onBackup = backup,
                 onImportPdf = { importPdfLauncher.launch(arrayOf("application/pdf")) },
+                onImportSamsung = { importSamsungLauncher.launch(arrayOf("*/*")) },
                 onOpenFile = { uri -> openTreeFile(uri) },
                 onPickRoot = { pickRootLauncher.launch(null) },
                 // A PDF is shared as the file it is; only a note or a canvas has a second form to offer.
@@ -1409,7 +1423,11 @@ private fun EditorScreen(
         val batch = importer.importProgress
         if (batch != null) PdfImportBatchDialog(batch.done, batch.total) { importer.cancelImportInProgress() }
         else PdfImportDialog(
-            label = importer.busyWith ?: if (importer.pendingImport?.markdown == true) R.string.importing_markdown else R.string.importing_pdf,
+            label = importer.busyWith ?: when (importer.pendingImport?.kind) {
+                com.xnotes.ui.ImportKind.MARKDOWN -> R.string.importing_markdown
+                com.xnotes.ui.ImportKind.SAMSUNG -> R.string.importing_samsung_note
+                else -> R.string.importing_pdf
+            },
             onCancel = { importer.cancelImportInProgress() }, // the stream-copy stops at its next buffer
         )
     }
@@ -2064,8 +2082,21 @@ private fun PdfBatchExportDialog(p: com.xnotes.platform.PdfBatch.Progress, onCan
 private val MARKDOWN_TYPES = setOf("text/markdown", "text/x-markdown")
 private val MARKDOWN_EXTENSIONS = setOf("md", "markdown")
 
-/** What the import filters take: a PDF becomes a note on its pages, markdown a note of its text. */
-private val IMPORT_TYPES = MARKDOWN_TYPES + "application/pdf"
+/** The type Samsung registers for its notes (`.sdocx`), which its own apps and storage use. */
+private const val SAMSUNG_NOTE_TYPE = "application/sdoc"
+
+/** What a file from another app is, by its [type] or, failing that, the extension of its [name]. */
+private fun importKindOf(type: String?, name: String?): com.xnotes.ui.ImportKind {
+    val extension = name?.substringAfterLast('.', "")?.lowercase()
+    return when {
+        type in MARKDOWN_TYPES || extension in MARKDOWN_EXTENSIONS -> com.xnotes.ui.ImportKind.MARKDOWN
+        type == SAMSUNG_NOTE_TYPE || extension == "sdocx" -> com.xnotes.ui.ImportKind.SAMSUNG
+        else -> com.xnotes.ui.ImportKind.PDF
+    }
+}
+
+/** What the import filters take: a PDF becomes a note on its pages, markdown a note of its text, a Samsung note a note of its ink. */
+private val IMPORT_TYPES = MARKDOWN_TYPES + "application/pdf" + SAMSUNG_NOTE_TYPE
 
 private fun displayNameOf(resolver: android.content.ContentResolver, uri: Uri): String? = runCatching {
     resolver.query(uri, arrayOf(android.provider.OpenableColumns.DISPLAY_NAME), null, null, null)?.use { c ->

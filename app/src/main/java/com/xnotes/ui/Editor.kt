@@ -200,8 +200,18 @@ class TrashItem(val wrapperDocId: String, val entry: BrowseEntry, val path: List
 /** A document from Recent as the explorer shows it: the file now, when it was opened and the folder it sits in. */
 class RecentEntry(val entry: BrowseEntry, val opened: Long, val where: String?)
 
-/** A picked PDF awaiting a name before it's imported into the explorer's current folder. */
-data class PendingImport(val defaultName: String, val uri: String, val markdown: Boolean = false)
+/** What a file coming in is, which decides what note is made of it. */
+enum class ImportKind {
+    /** A PDF: a note on its pages, or kept as the PDF it is. */
+    PDF,
+    /** A markdown file: a note whose text it is. */
+    MARKDOWN,
+    /** A Samsung Notes export (`.sdocx`): a note of its handwriting. */
+    SAMSUNG,
+}
+
+/** A picked file awaiting a name before it's imported into the explorer's current folder. */
+data class PendingImport(val defaultName: String, val uri: String, val kind: ImportKind = ImportKind.PDF)
 
 /** How far a multi-file PDF import has got; drives the count in the import dialog. */
 data class ImportProgress(val done: Int, val total: Int)
@@ -5349,6 +5359,64 @@ class Editor(context: Context, val pane: Pane = Pane.PRIMARY) : ToolPopupHost, S
         }
     }.getOrNull()
 
+    /**
+     * Makes a note of the Samsung Notes export in [sdocx]: its handwriting as strokes, on the
+     * pages of the PDFs it was drawn on. Returns the new note's URI, or null when the file can't be
+     * read ([lastImportUnreadableSamsung] says so) or the import was cancelled. What the note had
+     * that xnotes leaves out goes to [samsungLeftOut]. IO.
+     */
+    fun createSamsungNoteFile(treeUri: String, parentDocId: String, rawName: String, sdocx: java.io.File): String? {
+        lastImportError = null
+        lastImportUnreadableSamsung = false
+        val result = try {
+            com.xnotes.platform.SamsungNotesImport.importSdocx(appContext, sdocx, pdfDir, { importCancelled.get() }, state.document.dpi)
+        } catch (e: java.io.InterruptedIOException) {
+            return null
+        } catch (e: Exception) {
+            // Not a Samsung note, a locked one, or one this reader gets wrong: none of it may take the app down.
+            lastImportUnreadableSamsung = true
+            return null
+        }
+        val doc = result.document
+        try {
+            stampNewNoteDefaults(doc)
+            // Samsung's pages are drawn on their own paper, so the default ruling would be drawn over it.
+            doc.style = doc.style.withTemplate(PageTemplates.NONE, PageTemplates.NONE)
+            doc.created = System.currentTimeMillis()
+            val name = uniqueDocumentName(treeUri, parentDocId, rawName, com.xnotes.core.util.DocumentKind.NOTE)
+            val uri = createNoteFile(treeUri, parentDocId, name) { codec.write(doc, it) { importCancelled.get() } }
+            if (uri != null) samsungLeftOut += leftOutOf(result.report)
+            return uri
+        } finally {
+            doc.pdfFile?.delete() // the joined PDF, now copied into the note
+        }
+    }
+
+    /** What [report] says xnotes left out of a Samsung note, as phrases for the line after the import. */
+    private fun leftOutOf(report: com.xnotes.format.sdocx.SamsungImport.Report): Set<String> = buildSet {
+        val res = appContext.resources
+        if (report.typedTextSkipped) add(res.getString(R.string.samsung_left_out_typed_text))
+        // Object kinds keep Samsung's own names ("image", "text box"), which are not translated.
+        addAll(report.skippedObjects.keys)
+        if (report.hiddenStrokes > 0) add(res.getString(R.string.samsung_left_out_hidden_layers))
+        if (report.pdfPagesMissing > 0) add(res.getString(R.string.samsung_left_out_pdf_pages))
+        if (report.unknownPens.isNotEmpty()) add(res.getString(R.string.samsung_left_out_pens))
+    }
+
+    /** What the Samsung imports since [takeSamsungLeftOutMessage] last ran left out. */
+    private val samsungLeftOut = java.util.Collections.synchronizedSet(LinkedHashSet<String>())
+
+    /** The line saying what the Samsung imports just done left out, or null when they left nothing out; clears it. */
+    fun takeSamsungLeftOutMessage(): String? {
+        val parts = synchronized(samsungLeftOut) { samsungLeftOut.toList().also { samsungLeftOut.clear() } }
+        if (parts.isEmpty()) return null
+        return appContext.getString(R.string.samsung_left_out, parts.joinToString(", "))
+    }
+
+    /** Whether the last Samsung Notes file given to [createSamsungNoteFile] could not be read. */
+    var lastImportUnreadableSamsung = false
+        private set
+
     /** Why the last PDF given to [createPdfNoteFile] or [insertPdfAfter] did not open, null when it did. */
     var lastImportError: com.xnotes.platform.PdfOpenError? = null
         private set
@@ -5381,8 +5449,8 @@ class Editor(context: Context, val pane: Pane = Pane.PRIMARY) : ToolPopupHost, S
     /** A picked PDF (referenced by content [uri]) now awaits a name before being saved into the
      *  folder. The file is deliberately **not** copied yet — that happens at [commitImport], under the
      *  import loader — so the name dialog can appear instantly instead of after a big copy. */
-    fun requestImport(defaultName: String, uri: String, markdown: Boolean = false) {
-        pendingImport = PendingImport(defaultName, uri, markdown)
+    fun requestImport(defaultName: String, uri: String, kind: ImportKind = ImportKind.PDF) {
+        pendingImport = PendingImport(defaultName, uri, kind)
     }
 
     /** Discards a pending import (the user cancelled the name prompt). Nothing was copied yet. */
@@ -5395,10 +5463,11 @@ class Editor(context: Context, val pane: Pane = Pane.PRIMARY) : ToolPopupHost, S
     suspend fun commitImport(treeUri: String, parentDocId: String, rawName: String, asPdf: Boolean = false): String? {
         val pending = pendingImport ?: return null
         importCancelled.set(false)
-        val uri = if (pending.markdown) {
+        lastImportUnreadableSamsung = false
+        val uri = if (pending.kind == ImportKind.MARKDOWN) {
             lastImportError = null
             readMarkdown(pending.uri)?.let { createMarkdownNoteFile(treeUri, parentDocId, rawName, it) }
-        } else if (asPdf && isUnderTree(pending.uri, treeUri)) {
+        } else if (pending.kind == ImportKind.PDF && asPdf && isUnderTree(pending.uri, treeUri)) {
             lastImportError = null
             pending.uri // already a PDF in the folder: there is nothing to copy
         } else {
@@ -5406,7 +5475,8 @@ class Editor(context: Context, val pane: Pane = Pane.PRIMARY) : ToolPopupHost, S
                 appContext.contentResolver.openInputStream(android.net.Uri.parse(pending.uri))?.let { stageImport(it) }
             }.getOrNull()
             if (staged == null) null else try {
-                if (asPdf) createPdfCopy(treeUri, parentDocId, rawName, staged)
+                if (pending.kind == ImportKind.SAMSUNG) createSamsungNoteFile(treeUri, parentDocId, rawName, staged)
+                else if (asPdf) createPdfCopy(treeUri, parentDocId, rawName, staged)
                 else VersionPick(several = false).make { createPdfNoteFile(treeUri, parentDocId, rawName, staged, it) }
             } finally {
                 staged.delete()
@@ -5455,7 +5525,7 @@ class Editor(context: Context, val pane: Pane = Pane.PRIMARY) : ToolPopupHost, S
                 val pick = VersionPick(several = items.size > 1)
                 for (item in items) {
                     if (importCancelled.get()) break
-                    if (asPdf && isUnderTree(item.uri, treeUri)) {
+                    if (item.kind == ImportKind.PDF && asPdf && isUnderTree(item.uri, treeUri)) {
                         done++ // already a PDF in the folder: there is nothing to copy
                     } else {
                         val staged = runCatching {
@@ -5463,7 +5533,8 @@ class Editor(context: Context, val pane: Pane = Pane.PRIMARY) : ToolPopupHost, S
                         }.getOrNull()
                         if (staged != null) {
                             try {
-                                val made = if (asPdf) createPdfCopy(treeUri, parentDocId, item.defaultName, staged)
+                                val made = if (item.kind == ImportKind.SAMSUNG) createSamsungNoteFile(treeUri, parentDocId, item.defaultName, staged)
+                                else if (asPdf) createPdfCopy(treeUri, parentDocId, item.defaultName, staged)
                                 else pick.make { createPdfNoteFile(treeUri, parentDocId, item.defaultName, staged, it) }
                                 if (made != null) done++
                             } finally {

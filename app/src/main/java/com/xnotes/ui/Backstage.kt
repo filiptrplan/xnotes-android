@@ -181,6 +181,7 @@ fun Backstage(
     view: BackstageView,
     onSelectView: (BackstageView) -> Unit,
     onImportPdf: () -> Unit,
+    onImportSamsung: () -> Unit,
     onOpenFile: (String) -> Unit,
     onPickRoot: () -> Unit,
     onShareFile: (String) -> Unit,
@@ -214,6 +215,7 @@ fun Backstage(
         openFile = onOpenFile,
         pickRoot = onPickRoot,
         importPdf = { if (editor.browseRoot != null) onImportPdf() else onPickRoot() },
+        importSamsung = { if (editor.browseRoot != null) onImportSamsung() else onPickRoot() },
         shareFile = onShareFile,
         shareFiles = onShareFiles,
         saveCopyFile = onSaveCopyFile,
@@ -806,6 +808,7 @@ private fun NewItemMenuItems(
     onClose: () -> Unit,
     onCreateMode: (CreateMode) -> Unit,
     onImportPdf: () -> Unit,
+    onImportSamsung: () -> Unit,
 ) {
     val tint = LocalPalette.current.accent.toComposeColor()
     // Taller and larger than a plain row: this is the explorer's primary create affordance.
@@ -819,6 +822,7 @@ private fun NewItemMenuItems(
     item(XnotesIcons.edit, stringResource(R.string.new_note_menu)) { onCreateMode(CreateMode.FILE) }
     item(XnotesIcons.canvas, stringResource(R.string.new_canvas_menu)) { onCreateMode(CreateMode.CANVAS) }
     item(XnotesIcons.importDoc, stringResource(R.string.import_pdf)) { onImportPdf() }
+    item(XnotesIcons.importNote, stringResource(R.string.import_samsung_note)) { onImportSamsung() }
     item(XnotesIcons.newFolder, stringResource(R.string.new_folder_menu)) { onCreateMode(CreateMode.FOLDER) }
 }
 
@@ -827,6 +831,7 @@ private class ExplorerCalls(
     val openFile: (String) -> Unit,
     val pickRoot: () -> Unit,
     val importPdf: () -> Unit,
+    val importSamsung: () -> Unit,
     val shareFile: (String) -> Unit,
     val shareFiles: (List<String>) -> Unit,
     val saveCopyFile: (String) -> Unit,
@@ -864,6 +869,7 @@ private fun CreateButton(
     exporting: Boolean,
     onCreateMode: (CreateMode) -> Unit,
     onImportPdf: () -> Unit,
+    onImportSamsung: () -> Unit,
     onExport: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
@@ -886,7 +892,7 @@ private fun CreateButton(
             )
         }
         DropdownMenu(expanded = menuOpen, onDismissRequest = { menuOpen = false }) {
-            NewItemMenuItems({ menuOpen = false }, onCreateMode, onImportPdf)
+            NewItemMenuItems({ menuOpen = false }, onCreateMode, onImportPdf, onImportSamsung)
         }
     }
 }
@@ -1763,7 +1769,7 @@ private fun ExplorerSection(
                     Box(Modifier.floatingBacking(liftNow, CircleShape, floatFill, floatEdge)) {
                         ExplorerIcon(XnotesIcons.more, stringResource(R.string.more)) { moreOpen = true }
                         DropdownMenu(expanded = moreOpen, onDismissRequest = { moreOpen = false }) {
-                            NewItemMenuItems({ moreOpen = false }, onCreateMode, calls.importPdf)
+                            NewItemMenuItems({ moreOpen = false }, onCreateMode, calls.importPdf, calls.importSamsung)
                             MenuDivider()
                             clipboard?.let { clip ->
                                 MenuItem(pluralStringResource(R.plurals.paste_items_here, clip.entries.size, clip.entries.size), XnotesIcons.paste, onClick = { moreOpen = false; paste(clip) })
@@ -1861,6 +1867,7 @@ private fun ExplorerSection(
             exporting = selection.isNotEmpty(),
             onCreateMode = onCreateMode,
             onImportPdf = calls.importPdf,
+            onImportSamsung = calls.importSamsung,
             onExport = {
                 val picked = selection.toList()
                 // A lone folder zips under its own name, anything else under the folder it was picked in.
@@ -1876,20 +1883,29 @@ private fun ExplorerSection(
     // where the target folder is known. Cancelling keeps whatever already landed.
     val pendingImports = editor.pendingImports
     if (pendingImports.isNotEmpty() && !editor.importing) {
-        // Asked once for all of them: each stays a PDF, or each becomes a note.
+        // Asked once for all of them: each PDF stays a PDF, or each becomes a note. A Samsung note always becomes a note.
+        val pdfsIn = pendingImports.count { it.kind == ImportKind.PDF }
         fun land(asPdf: Boolean) {
             scope.launch {
                 val n = editor.commitImportsAsync(root, currentDocId, asPdf)
                 refreshKey++
-                if (n > 0) editor.message = context.resources.getQuantityString(R.plurals.imported_pdfs, n, n)
+                // One line for how many landed ("Imported 3 PDFs", or "3 files" once anything but a PDF
+                // was among them), and one for what the Samsung notes among them left out.
+                val lines = mutableListOf<String>()
+                if (n > 0) {
+                    val counted = if (pdfsIn == pendingImports.size) R.plurals.imported_pdfs else R.plurals.imported_files
+                    lines += context.resources.getQuantityString(counted, n, n)
+                }
+                editor.takeSamsungLeftOutMessage()?.let { lines += it }
+                if (lines.isNotEmpty()) editor.message = lines.joinToString("\n")
             }
         }
-        // The Preferences answer stands in for the question when one is set.
-        if (prefs.importPdfAs != "ask") {
+        // The Preferences answer stands in for the question when one is set, and there is none without a PDF.
+        if (prefs.importPdfAs != "ask" || pdfsIn == 0) {
             LaunchedEffect(pendingImports) { land(asPdf = prefs.importPdfAs == "pdf") }
         } else {
             SheetDialog(
-                title = pluralStringResource(R.plurals.import_pdfs_title, pendingImports.size, pendingImports.size),
+                title = pluralStringResource(R.plurals.import_pdfs_title, pdfsIn, pdfsIn),
                 onDismiss = { editor.requestImports(emptyList()) },
                 foot = {
                     DialogButtons {
@@ -1938,7 +1954,7 @@ private fun ExplorerSection(
     if ((createMode == CreateMode.CANVAS || createMode == CreateMode.FOLDER || pendingImport != null) && !editor.importing) {
         val isFolder = pendingImport == null && createMode == CreateMode.FOLDER
         // A PDF coming in is asked whether it stays a PDF unless Preferences already says; text only ever becomes a note.
-        val pdfIn = pendingImport != null && !pendingImport.markdown
+        val pdfIn = pendingImport?.kind == ImportKind.PDF
         val keepPdf = pdfIn && prefs.importPdfAs == "pdf"
         val default = when {
             pendingImport != null -> pendingImport.defaultName // import names default to the source file
@@ -1956,7 +1972,7 @@ private fun ExplorerSection(
             initial = default,
             confirmLabel = when {
                 pendingImport == null -> stringResource(R.string.create)
-                pendingImport.markdown -> stringResource(R.string.save)
+                pendingImport.kind == ImportKind.MARKDOWN -> stringResource(R.string.save)
                 keepPdf -> stringResource(R.string.keep_as_pdf)
                 else -> stringResource(R.string.make_a_note)
             },
@@ -1982,9 +1998,16 @@ private fun ExplorerSection(
                         // commitImportAsync drives the "Importing…" dialog and runs the copy off-thread.
                         val uri = editor.commitImportAsync(root, currentDocId, n, asPdf = keepPdf)
                         when {
-                            uri != null -> refreshKey++
+                            uri != null -> {
+                                refreshKey++
+                                editor.takeSamsungLeftOutMessage()?.let { editor.message = it }
+                            }
                             editor.pendingImport != null -> fieldError = context.getString( // genuine failure; keep the prompt
-                                if (editor.lastImportError == PdfOpenError.PASSWORD) R.string.err_pdf_password else R.string.err_save_that_note,
+                                when {
+                                    editor.lastImportUnreadableSamsung -> R.string.err_samsung_note
+                                    editor.lastImportError == PdfOpenError.PASSWORD -> R.string.err_pdf_password
+                                    else -> R.string.err_save_that_note
+                                },
                             )
                             // else: cancelled — the prompt already dismissed (pendingImport cleared)
                         }

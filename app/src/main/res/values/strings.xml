@@ -587,6 +587,7 @@
     <string name="new_note_menu">New Note</string>
     <string name="new_canvas_menu">New Canvas</string>
     <string name="import_pdf">Import PDF</string>
+    <string name="import_samsung_note">Import Samsung note</string>
     <string name="create_new">New</string>
     <string name="choose_folder_hint">Choose a folder to keep and browse your notes in.</string>
     <string name="choose_folder">Choose folder</string>
@@ -642,6 +643,13 @@
     <string name="create">Create</string>
     <string name="err_save_that_note">Couldn’t save that note.</string>
     <string name="err_pdf_password">That PDF is password-protected, which xnotes can’t open.</string>
+    <string name="err_samsung_note">Couldn’t read that Samsung Notes file. A locked note has to be unlocked in Samsung Notes and exported again.</string>
+    <!-- After a Samsung Notes import: what xnotes did not bring over, %s being a list such as "typed text, image". -->
+    <string name="samsung_left_out">Not imported from Samsung Notes: %s</string>
+    <string name="samsung_left_out_typed_text">typed text</string>
+    <string name="samsung_left_out_hidden_layers">hidden layers</string>
+    <string name="samsung_left_out_pdf_pages">some PDF pages</string>
+    <string name="samsung_left_out_pens">some pen styles (drawn as a plain pen)</string>
     <string name="err_create_folder">Couldn’t create that folder.</string>
     <string name="err_create_canvas">Couldn’t create the canvas.</string>
     <string name="err_create_note">Couldn’t create the note.</string>
@@ -796,6 +804,7 @@
     <string name="drag_to_reorder">Drag to reorder</string>
     <string name="err_paste_pages">Couldn’t paste the pages.</string>
     <string name="importing_markdown">Importing Markdown…</string>
+    <string name="importing_samsung_note">Importing Samsung note…</string>
     <string name="import_progress">%1$d of %2$d imported</string>
     <plurals name="import_pdfs_title">
         <item quantity="one">Import %d PDF</item>
@@ -804,6 +813,10 @@
     <plurals name="imported_pdfs">
         <item quantity="one">Imported %d PDF</item>
         <item quantity="other">Imported %d PDFs</item>
+    </plurals>
+    <plurals name="imported_files">
+        <item quantity="one">Imported %d file</item>
+        <item quantity="other">Imported %d files</item>
     </plurals>
     <string name="unlock_zoom">Unlock zoom</string>
     <string name="lock_zoom">Lock zoom</string>
