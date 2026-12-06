@@ -112,8 +112,19 @@ named in the import summary.
 | WaterColorBrush, OilBrush3, AirBrushPen, MagicPen | `PEN`, keeping colour and transparency |
 
 The highlighter is the one that must be right: it has to stay translucent and sit under the ink.
-Only `FountainPen` and `Marker4` are confirmed by real notes so far. The "straight" highlighters may
-store only two points per stroke; check that xnotes draws those as a clean bar.
+
+The pen sampler (2026-12-06) confirmed the six pens in the current Samsung Notes menu: Default pen
+is `FountainPen`, Calligraphy `ObliquePen`, Ballpoint `InkPen2`, Pencil `Pencil2`, Brush
+`BrushPen`, Highlighter `Marker4`. Also learned from it:
+
+- A pen with its taper turned off sets property bit 4, "fixed width" (the ballpoint), or bit 11,
+  "fixed opacity" (the pencil). Either one imports with pressure off.
+- The ballpoint's dashed and dotted lines are style field 14, the line type: 1 dashed, 2 dotted.
+  Both import as xnotes' dashed pen: dash 3 widths and gap 3 widths for dashed, a dot and gap of
+  2 widths for dotted, measured from Samsung's rendering.
+- Auto-shapes (square, circle) and resized strokes are stored as ordinary strokes with their final
+  points. A highlighter bar drawn straight is an ordinary stroke too, not a two-point one.
+- Still untested: colours other than black, the opacity slider, and an eraser splitting a stroke.
 
 ### 4. In the app
 
