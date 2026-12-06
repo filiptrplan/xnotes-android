@@ -5379,9 +5379,9 @@ class Editor(context: Context, val pane: Pane = Pane.PRIMARY) : ToolPopupHost, S
         }
         val doc = result.document
         try {
+            val imported = doc.style
             stampNewNoteDefaults(doc)
-            // Samsung's pages are drawn on their own paper, so the default ruling would be drawn over it.
-            doc.style = doc.style.withTemplate(PageTemplates.NONE, PageTemplates.NONE)
+            doc.style = com.xnotes.format.sdocx.SamsungImport.styleOverDefaults(imported, doc.style)
             doc.created = System.currentTimeMillis()
             val name = uniqueDocumentName(treeUri, parentDocId, rawName, com.xnotes.core.util.DocumentKind.NOTE)
             val uri = createNoteFile(treeUri, parentDocId, name) { codec.write(doc, it) { importCancelled.get() } }

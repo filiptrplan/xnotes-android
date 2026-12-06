@@ -42,7 +42,8 @@ class SdocxLocalNotesTest {
                     .groupingBy { it.penName?.substringAfterLast('.') ?: "?" }.eachCount()
                 println("${file.name}: ${note.pages.size} stored / ${r.pages} shown pages, ${r.strokes} strokes, " +
                     "${joined.size} PDFs, pens $pens, skipped ${r.skippedObjects}, unknown pens ${r.unknownPens}, " +
-                    "typed text ${r.typedTextSkipped}, hidden ${r.hiddenStrokes}, approximate PDFs ${r.pdfPagesApproximate}")
+                    "typed text ${r.typedTextSkipped}, hidden ${r.hiddenStrokes}, approximate PDFs ${r.pdfPagesApproximate}, " +
+                    "backgrounds ${note.pages.map { p -> (p.background?.let { "%08x".format(it) } ?: "none") + if (p.pdf.isEmpty()) "" else "+pdf" }.distinct()}")
             }
         }
     }

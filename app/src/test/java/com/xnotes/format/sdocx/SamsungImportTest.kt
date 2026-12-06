@@ -1,5 +1,8 @@
 package com.xnotes.format.sdocx
 
+import com.xnotes.core.model.PageStyle
+import com.xnotes.core.model.PageTemplates
+import com.xnotes.core.model.Rgba
 import com.xnotes.core.model.Stroke
 import com.xnotes.core.tools.Tool
 import org.junit.Assert.assertEquals
@@ -40,7 +43,8 @@ class SamsungImportTest {
         skipped: Map<Int, Int> = emptyMap(),
         height: Int = 2000,
         visible: Boolean = true,
-    ) = SdocxPage(uuid, 1752, height, null, pdf, false, listOf(SdocxLayer(visible, strokes, skipped)))
+        background: Int? = null,
+    ) = SdocxPage(uuid, 1752, height, background, pdf, false, listOf(SdocxLayer(visible, strokes, skipped)))
 
     private fun paper(media: Int, index: Int, height: Int = 2000) = PdfPaper(media, index, 0, 0, 1752, height)
 
@@ -146,6 +150,40 @@ class SamsungImportTest {
         assertNull(r.document.pdfFile)
         assertEquals(1240.157, p.width, 1e-3)
         assertEquals(2000 * p.width / 1752, p.height, 1e-9)
+    }
+
+    @Test
+    fun thePageColourComesOver() {
+        val grey = 0xFFE6E6E6.toInt()
+        val orange = 0xFFF4E4D7.toInt()
+        val n = note(
+            page("1", strokes = listOf(stroke("FountainPen")), background = grey),
+            page("2", strokes = listOf(stroke("FountainPen")), background = orange),
+            page("3", strokes = listOf(stroke("FountainPen")), background = grey),
+            page("4", strokes = listOf(stroke("FountainPen"))),
+        )
+        val doc = SamsungImport.buildDocument(n, null, emptyList()).document
+        // The colour most pages have is the note's, so pages added later match; the others keep their own.
+        assertEquals(Rgba(0xE6, 0xE6, 0xE6), doc.style.pageColor)
+        assertEquals(listOf(null, Rgba(0xF4, 0xE4, 0xD7), null, null), doc.pages.map { it.style.pageColor })
+    }
+
+    @Test
+    fun thePageColourOutlivesTheNewNoteDefaults() {
+        val doc = SamsungImport.buildDocument(note(page("1", background = 0xFFF4E4D7.toInt())), null, emptyList()).document
+        val defaults = PageStyle(pageColor = Rgba(255, 255, 255), template = PageTemplates.BUILT_IN.first(), spacing = 40.0)
+        val style = SamsungImport.styleOverDefaults(doc.style, defaults)
+        assertEquals(Rgba(0xF4, 0xE4, 0xD7), style.pageColor)
+        assertEquals(PageTemplates.NONE, style.template)
+        // Without a colour of its own, the note takes the default one.
+        assertEquals(Rgba(255, 255, 255), SamsungImport.styleOverDefaults(PageStyle(), defaults).pageColor)
+    }
+
+    @Test
+    fun aNoteWithoutPageColoursKeepsTheThemePaper() {
+        val doc = SamsungImport.buildDocument(note(page("1", strokes = listOf(stroke("FountainPen")))), null, emptyList()).document
+        assertNull(doc.style.pageColor)
+        assertNull(doc.pages.single().style.pageColor)
     }
 
     @Test

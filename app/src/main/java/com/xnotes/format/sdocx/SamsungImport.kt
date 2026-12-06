@@ -4,6 +4,8 @@ import com.xnotes.core.model.Document
 import com.xnotes.core.model.Orientation
 import com.xnotes.core.model.Page
 import com.xnotes.core.model.PageSize
+import com.xnotes.core.model.PageStyle
+import com.xnotes.core.model.PageTemplates
 import com.xnotes.core.model.Rgba
 import com.xnotes.core.model.Stroke
 import com.xnotes.core.tools.Tool
@@ -20,6 +22,9 @@ import kotlin.math.min
  * caller joins them first, in the order [pdfMediaIdsToJoin] gives, and tells [buildDocument] where each landed
  * in the joined file and how big its pages are; [buildDocument] then points every page at its page of the
  * joined PDF and sizes it the way a PDF import does, so the ink lands where it was drawn.
+ *
+ * Samsung's page colour comes over as the paper colour. Like Samsung, xnotes draws a PDF on
+ * white over it, so it shows on the pages without one.
  */
 object SamsungImport {
 
@@ -63,6 +68,10 @@ object SamsungImport {
         doc.pdfFile = joinedPdf.takeIf { joined.isNotEmpty() }
         val plainWidth = PageSize.A4.pixels(Orientation.PORTRAIT, dpi).first
 
+        val pages = visiblePages(note)
+        val noteColor = mostCommonColor(pages)
+        doc.style = doc.style.copy(pageColor = noteColor)
+
         var strokes = 0
         var hidden = 0
         var missing = 0
@@ -70,7 +79,7 @@ object SamsungImport {
         val skipped = HashMap<String, Int>()
         val unknownPens = HashSet<String>()
 
-        for (sp in visiblePages(note)) {
+        for (sp in pages) {
             val background = sp.pdf.firstOrNull()
             val joinedPage = background?.let { pageInJoinedPdf(it, byMedia[it.mediaId], dpi) }
             if (sp.pdfUnreadable || background != null && joinedPage == null) missing++
@@ -80,6 +89,7 @@ object SamsungImport {
             val scale = width / sp.width
             val height = joinedPage?.height ?: (sp.height * scale)
             val page = Page(width, height, pdfPage = joinedPage?.index)
+            pageColor(sp)?.takeIf { it != noteColor }?.let { page.style = page.style.copy(pageColor = it) }
 
             for (layer in sp.layers) {
                 if (!layer.visible) {
@@ -112,6 +122,26 @@ object SamsungImport {
             pdfPagesApproximate = approximate,
         )
         return Result(doc, report)
+    }
+
+    /** The page's colour as an opaque paper colour, or null when it sets none. */
+    private fun pageColor(page: SdocxPage): Rgba? = page.background?.let { Rgba.fromArgb(it).copy(a = 255) }
+
+    /**
+     * The colour most pages have, set on the whole note so pages added later match; null when no
+     * page sets one. A tie goes to the colour that comes first.
+     */
+    private fun mostCommonColor(pages: List<SdocxPage>): Rgba? =
+        pages.mapNotNull(::pageColor).groupingBy { it }.eachCount().maxByOrNull { it.value }?.key
+
+    /**
+     * The note's style once the app's new-note [defaults] are laid over the [imported] one: no
+     * ruling, since Samsung's pages are drawn on their own paper, and Samsung's colour over the
+     * default one.
+     */
+    fun styleOverDefaults(imported: PageStyle, defaults: PageStyle): PageStyle {
+        val style = defaults.withTemplate(PageTemplates.NONE, PageTemplates.NONE)
+        return imported.pageColor?.let { style.copy(pageColor = it) } ?: style
     }
 
     /** A page of the joined PDF: its index there, and its size in document pixels. */
